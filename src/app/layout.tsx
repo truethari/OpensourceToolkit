@@ -18,6 +18,10 @@ const firaSans = Fira_Sans({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://opensourcetoolkit.com"),
+  // "./" resolves against the current route, so every page gets a
+  // self-referencing canonical unless it sets its own.
+  alternates: { canonical: "./" },
   title: "OpenSource Toolkit",
   description:
     "Open source collection of useful daily utilities. Built by the community for developers and users. Contribute your own tools and components.",

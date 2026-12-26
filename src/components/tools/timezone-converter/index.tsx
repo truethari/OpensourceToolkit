@@ -609,12 +609,30 @@ export default function TimezoneConverter() {
     toast.success("Exported as CSV");
   }, [sortedRows]);
 
-  // Avoid hydration mismatch: times differ between server and client.
+  const pageHeader = (
+    <div className="mb-8 text-center">
+      <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-600 text-white">
+        <Globe2 className="h-8 w-8" />
+      </div>
+      <h1 className="mb-2 text-3xl font-bold text-gray-900 dark:text-white sm:text-4xl">
+        Timezone Converter
+      </h1>
+      <p className="text-base text-gray-600 dark:text-gray-300 sm:text-lg">
+        Convert one moment across many timezones at once — with daylight saving
+        warnings, a meeting planner, and cross-day alerts.
+      </p>
+    </div>
+  );
+
+  // Avoid hydration mismatch: times differ between server and client. The
+  // header is static, so it renders right away; the placeholder is a full
+  // screen tall to keep the footer from jumping once the tool mounts.
   if (!mounted) {
     return (
       <ToolsWrapper>
-        <div className="flex min-h-[50vh] items-center justify-center">
-          <div className="flex items-center gap-3 text-muted-foreground">
+        {pageHeader}
+        <div className="flex min-h-screen justify-center pt-16">
+          <div className="flex h-fit items-center gap-3 text-muted-foreground">
             <Clock className="h-5 w-5 animate-pulse" />
             <span>Loading timezones…</span>
           </div>
@@ -625,19 +643,7 @@ export default function TimezoneConverter() {
 
   return (
     <ToolsWrapper>
-      {/* ── Header ───────────────────────────────────────────────────────── */}
-      <div className="mb-8 text-center">
-        <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-sky-600 text-white">
-          <Globe2 className="h-8 w-8" />
-        </div>
-        <h1 className="mb-2 text-3xl font-bold text-gray-900 dark:text-white sm:text-4xl">
-          Timezone Converter
-        </h1>
-        <p className="text-base text-gray-600 dark:text-gray-300 sm:text-lg">
-          Convert one moment across many timezones at once — with daylight
-          saving warnings, a meeting planner, and cross-day alerts.
-        </p>
-      </div>
+      {pageHeader}
 
       {/* ── Banners ──────────────────────────────────────────────────────── */}
       {banners.length > 0 && (

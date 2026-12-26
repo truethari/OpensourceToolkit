@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import React, { useState, useMemo, useCallback, useEffect } from "react";
+import React, { useState, useMemo, useCallback } from "react";
 import {
   Star,
   Search,
@@ -36,15 +36,16 @@ import { useNavigation } from "@/providers/NavigationProvider";
 
 import type { ITool } from "@/types";
 
+// Fixed set so it is part of the server-rendered HTML. Picking tools after
+// mount inserts the section late and shifts the whole page down.
+const QUICK_ACTION_TOOLS = tools.filter((tool) => tool.popular).slice(0, 4);
+
 export default function Home() {
   const router = useRouter();
   const { recentTools, addRecentTool, favoriteTools } = useData();
   const { startNavigation, stopNavigation } = useNavigation();
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [randomizedPopularTools, setRandomizedPopularTools] = useState<ITool[]>(
-    [],
-  );
 
   interface ICategory {
     name: string;
@@ -90,24 +91,15 @@ export default function Home() {
     [addRecentTool, router, startNavigation, stopNavigation],
   );
 
-  // Initialize randomized popular tools on client side only
-  useEffect(() => {
-    const allPopularTools = tools.filter((tool) => tool.popular);
-    const randomPopularTools = allPopularTools
-      .sort(() => 0.5 - Math.random())
-      .slice(0, 4);
-    setRandomizedPopularTools(randomPopularTools);
-  }, []);
-
   const quickActions = useMemo(() => {
-    return randomizedPopularTools.map((tool) => ({
+    return QUICK_ACTION_TOOLS.map((tool) => ({
       title: tool.title,
       description: tool.description,
       action: () => handleToolClick(tool),
       icon: tool.icon,
       iconColor: tool.color,
     }));
-  }, [randomizedPopularTools, handleToolClick]);
+  }, [handleToolClick]);
 
   return (
     <div className="mx-auto max-w-7xl p-2 md:space-y-6 md:p-6">
