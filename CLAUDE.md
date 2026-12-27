@@ -294,6 +294,7 @@ import { YourIcon } from "lucide-react";
 - `Hardware Testing` - Keyboard Tester, Camera/Mic Tester, Speaker Tester, etc.
 - `Blockchain & Crypto` - ETH Converter, EVM Vanity, Blockchain Balance, etc.
 - `Health & Fitness` - BMI Calculator, etc.
+- `Education` - GPA Calculator, etc.
 - `Internet & Web Tools` - Advanced Search Builder, etc.
 
 > Keep this list in sync with the `category` values actually used in

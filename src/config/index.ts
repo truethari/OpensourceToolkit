@@ -43,6 +43,7 @@ import {
   FileSpreadsheet,
   Signature,
   FileBadge,
+  GraduationCap,
 } from "lucide-react";
 
 import type { ITool } from "@/types";
@@ -467,9 +468,10 @@ export const tools: ITool[] = [
       "Split PDFs by Pages/Chunks",
       "Merge Multiple PDFs",
       "Rotate Pages",
+      "Compress PDF File Size",
       "Add Watermarks",
       "Insert Text",
-      "Extract Information",
+      "Extract Text and Information",
       "Create New PDFs",
       "Browser-based Processing",
     ],
@@ -1387,6 +1389,49 @@ export const tools: ITool[] = [
         "Comprehensive BMI calculator with body composition analysis, BMR, TDEE, ideal weight calculations, and personalized weight goals. Features imperial/metric units, health recommendations, and progress tracking.",
       keywords:
         "bmi calculator, body mass index, bmr calculator, tdee calculator, body fat calculator, ideal weight calculator, weight loss calculator, metabolism calculator, health calculator, fitness calculator, calorie calculator, body composition, weight goals, health metrics",
+    },
+  },
+  {
+    id: "gpa-calculator",
+    title: "GPA Calculator",
+    shortTitle: "GPA Calculator",
+    description:
+      "Calculate semester and cumulative GPA for university, plan the grades you need for a target GPA, and keep everything saved in your browser",
+    icon: GraduationCap,
+    color: "bg-indigo-500",
+    category: "Education",
+    tags: [
+      "gpa",
+      "cgpa",
+      "sgpa",
+      "grade point average",
+      "university",
+      "college",
+      "student",
+      "semester",
+      "credits",
+      "grades",
+      "calculator",
+      "education",
+    ],
+    features: [
+      "Semester & Cumulative GPA",
+      "Unlimited Semesters and Courses",
+      "4.0, 4.3, 5.0 & 10-Point Scales",
+      "Custom Grading Scale",
+      "Target GPA Planner",
+      "Include Previous Results",
+      "Saved Automatically in Your Browser",
+      "Copy Summary",
+    ],
+    popular: true,
+    href: "/gpa-calculator",
+    seo: {
+      title: "GPA Calculator - Semester, Cumulative & Target GPA",
+      description:
+        "Free GPA calculator for university students. Work out semester GPA and CGPA on 4.0, 4.3, 5.0, 10-point or custom scales, and plan your target GPA.",
+      keywords:
+        "gpa calculator, cgpa calculator, sgpa calculator, university gpa calculator, college gpa calculator, semester gpa, cumulative gpa, target gpa calculator, grade point average, weighted credits gpa",
     },
   },
   {
