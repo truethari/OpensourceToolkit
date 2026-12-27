@@ -13,14 +13,11 @@ import {
   FileText,
   Scissors,
   RotateCw,
+  ArrowUp,
+  Download,
+  ArrowDown,
 } from "lucide-react";
-import {
-  rgb,
-  degrees,
-  PDFDocument,
-  StandardFonts,
-  type PDFName,
-} from "pdf-lib";
+import { rgb, degrees, PDFDocument, StandardFonts } from "pdf-lib";
 
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -47,6 +44,15 @@ import {
 
 import ToolsWrapper from "@/components/wrappers/ToolsWrapper";
 
+import { extractPdfText } from "./extractText";
+import { optimizePdf, type OptimizationOptions } from "./optimize";
+import {
+  getWatermarkOrigin,
+  parsePageRanges,
+  splitAtPages,
+  type WatermarkPosition,
+} from "./utils";
+
 interface PDFFile {
   id: string;
   name: string;
@@ -63,31 +69,12 @@ interface SplitOptions {
   splitAt: string;
 }
 
-interface MergeOrder {
-  fileId: string;
-  pageRange: string;
-}
-
 interface WatermarkOptions {
   text: string;
   opacity: number;
   fontSize: number;
   rotation: number;
-  position:
-    | "center"
-    | "top-left"
-    | "top-right"
-    | "bottom-left"
-    | "bottom-right";
-}
-
-interface OptimizationOptions {
-  quality: number;
-  removeMetadata: boolean;
-  removeAnnotations: boolean;
-  removeImages: boolean;
-  compressImages: boolean;
-  imageQuality: number;
+  position: WatermarkPosition;
 }
 
 export default function PDFToolkit() {
@@ -105,8 +92,14 @@ export default function PDFToolkit() {
     splitAt: "1,3,5",
   });
 
-  // Merge options
-  const [mergeOrder, setMergeOrder] = useState<MergeOrder[]>([]);
+  // Pages to take from each file when merging, by file id ("all" if unset)
+  const [mergeRanges, setMergeRanges] = useState<Record<string, string>>({});
+
+  const [extracted, setExtracted] = useState<{
+    fileId: string;
+    fileName: string;
+    text: string;
+  } | null>(null);
 
   // Watermark options
   const [watermarkOptions, setWatermarkOptions] = useState<WatermarkOptions>({
@@ -126,12 +119,12 @@ export default function PDFToolkit() {
   // Optimization options
   const [optimizationOptions, setOptimizationOptions] =
     useState<OptimizationOptions>({
-      quality: 75,
       removeMetadata: true,
       removeAnnotations: false,
       removeImages: false,
       compressImages: true,
-      imageQuality: 80,
+      imageQuality: 70,
+      maxImageSize: 1600,
     });
 
   const formatFileSize = (bytes: number): string => {
@@ -142,15 +135,11 @@ export default function PDFToolkit() {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const getPDFInfo = async (file: File): Promise<{ pages: number }> => {
-    try {
-      const arrayBuffer = await file.arrayBuffer();
-      const pdfDoc = await PDFDocument.load(arrayBuffer);
-      return { pages: pdfDoc.getPageCount() };
-    } catch (error) {
-      console.error("Error reading PDF:", error);
-      return { pages: 0 };
-    }
+  const describeError = (error: unknown): string => {
+    const message = error instanceof Error ? error.message : String(error);
+    return /encrypted/i.test(message)
+      ? "this PDF is password-protected. Remove the protection and try again."
+      : message;
   };
 
   const handleFileSelect = async (
@@ -158,8 +147,10 @@ export default function PDFToolkit() {
   ) => {
     const selectedFiles = Array.from(event.target.files || []);
     const pdfFiles = selectedFiles.filter(
-      (file) => file.type === "application/pdf",
+      (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name),
     );
+    // Lets the same file be chosen again after it has been removed.
+    event.target.value = "";
 
     if (pdfFiles.length === 0) {
       setResult("Please select PDF files only.");
@@ -168,30 +159,49 @@ export default function PDFToolkit() {
 
     setLoading(true);
     const newFiles: PDFFile[] = [];
+    const failures: string[] = [];
 
     for (const file of pdfFiles) {
-      const info = await getPDFInfo(file);
-      newFiles.push({
-        id: Math.random().toString(36).substr(2, 9),
-        name: file.name,
-        file,
-        pages: info.pages,
-        size: formatFileSize(file.size),
-        lastModified: new Date(file.lastModified).toLocaleString(),
-      });
+      try {
+        const pdfDoc = await PDFDocument.load(await file.arrayBuffer());
+        newFiles.push({
+          id: Math.random().toString(36).slice(2, 11),
+          name: file.name,
+          file,
+          pages: pdfDoc.getPageCount(),
+          size: formatFileSize(file.size),
+          lastModified: new Date(file.lastModified).toLocaleString(),
+        });
+      } catch (error) {
+        failures.push(`Could not open ${file.name}: ${describeError(error)}`);
+      }
     }
 
     setFiles((prev) => [...prev, ...newFiles]);
+    setResult(failures.length > 0 ? failures.join(" ") : null);
     setLoading(false);
   };
 
   const removeFile = (id: string) => {
     setFiles((prev) => prev.filter((file) => file.id !== id));
-    setMergeOrder((prev) => prev.filter((order) => order.fileId !== id));
+    setExtracted((prev) => (prev?.fileId === id ? null : prev));
   };
 
-  const downloadPDF = (pdfBytes: Uint8Array, filename: string) => {
-    const blob = new Blob([pdfBytes as BlobPart], { type: "application/pdf" });
+  const moveFile = (index: number, offset: number) => {
+    setFiles((prev) => {
+      const next = [...prev];
+      [next[index], next[index + offset]] = [next[index + offset], next[index]];
+      return next;
+    });
+  };
+
+  const downloadPDF = (pdfBytes: Uint8Array, filename: string) =>
+    downloadBlob(
+      new Blob([pdfBytes as BlobPart], { type: "application/pdf" }),
+      filename,
+    );
+
+  const downloadBlob = (blob: Blob, filename: string) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -199,7 +209,8 @@ export default function PDFToolkit() {
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    // Revoking straight away can cancel the download in some browsers.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
   const splitPDF = async (fileId: string) => {
@@ -212,26 +223,10 @@ export default function PDFToolkit() {
       const pdfDoc = await PDFDocument.load(arrayBuffer);
       const totalPages = pdfDoc.getPageCount();
 
-      const pagesToExtract: number[] = [];
+      let pagesToExtract: number[] = [];
 
       if (splitOptions.splitType === "pages") {
-        // Parse page ranges like "1-3,5,7-9"
-        const ranges = splitOptions.pageRange.split(",");
-        for (const range of ranges) {
-          if (range.includes("-")) {
-            const [start, end] = range
-              .split("-")
-              .map((n) => parseInt(n.trim()));
-            for (let i = start; i <= Math.min(end, totalPages); i++) {
-              if (i > 0) pagesToExtract.push(i - 1); // Convert to 0-based
-            }
-          } else {
-            const page = parseInt(range.trim());
-            if (page > 0 && page <= totalPages) {
-              pagesToExtract.push(page - 1); // Convert to 0-based
-            }
-          }
-        }
+        pagesToExtract = parsePageRanges(splitOptions.pageRange, totalPages);
       } else if (splitOptions.splitType === "size") {
         // Split into chunks of specified size
         for (let i = 0; i < totalPages; i += splitOptions.chunkSize) {
@@ -260,20 +255,9 @@ export default function PDFToolkit() {
         setLoading(false);
         return;
       } else if (splitOptions.splitType === "range") {
-        // Split at specific pages
-        const splitPoints = splitOptions.splitAt
-          .split(",")
-          .map((n) => parseInt(n.trim()) - 1);
-        splitPoints.unshift(0);
-        splitPoints.push(totalPages);
+        const parts = splitAtPages(splitOptions.splitAt, totalPages);
 
-        for (let i = 0; i < splitPoints.length - 1; i++) {
-          const start = splitPoints[i];
-          const end = splitPoints[i + 1];
-          const chunk: number[] = [];
-          for (let j = start; j < end; j++) {
-            chunk.push(j);
-          }
+        for (const [i, chunk] of parts.entries()) {
           if (chunk.length > 0) {
             const newPdf = await PDFDocument.create();
             const copiedPages = await newPdf.copyPages(pdfDoc, chunk);
@@ -285,7 +269,7 @@ export default function PDFToolkit() {
             );
           }
         }
-        setResult(`PDF split into ${splitPoints.length - 1} parts!`);
+        setResult(`PDF split into ${parts.length} parts!`);
         setLoading(false);
         return;
       }
@@ -317,46 +301,21 @@ export default function PDFToolkit() {
     try {
       const mergedPdf = await PDFDocument.create();
 
-      const order =
-        mergeOrder.length > 0
-          ? mergeOrder
-          : files.map((f) => ({ fileId: f.id, pageRange: "all" }));
-
-      for (const orderItem of order) {
-        const file = files.find((f) => f.id === orderItem.fileId);
-        if (!file) continue;
-
+      for (const file of files) {
         const arrayBuffer = await file.file.arrayBuffer();
         const pdfDoc = await PDFDocument.load(arrayBuffer);
 
-        let pagesToCopy: number[] = [];
-        if (orderItem.pageRange === "all" || !orderItem.pageRange) {
-          pagesToCopy = Array.from(
-            { length: pdfDoc.getPageCount() },
-            (_, i) => i,
+        const range = (mergeRanges[file.id] ?? "").trim().toLowerCase();
+        const pagesToCopy =
+          range === "" || range === "all"
+            ? pdfDoc.getPageIndices()
+            : parsePageRanges(range, pdfDoc.getPageCount());
+        if (pagesToCopy.length === 0) {
+          setResult(
+            `No valid pages in "${range}" for ${file.name}, which has ${file.pages} pages.`,
           );
-        } else {
-          // Parse page range
-          const ranges = orderItem.pageRange.split(",");
-          for (const range of ranges) {
-            if (range.includes("-")) {
-              const [start, end] = range
-                .split("-")
-                .map((n) => parseInt(n.trim()));
-              for (
-                let i = start;
-                i <= Math.min(end, pdfDoc.getPageCount());
-                i++
-              ) {
-                if (i > 0) pagesToCopy.push(i - 1);
-              }
-            } else {
-              const page = parseInt(range.trim());
-              if (page > 0 && page <= pdfDoc.getPageCount()) {
-                pagesToCopy.push(page - 1);
-              }
-            }
-          }
+          setLoading(false);
+          return;
         }
 
         const copiedPages = await mergedPdf.copyPages(pdfDoc, pagesToCopy);
@@ -365,7 +324,7 @@ export default function PDFToolkit() {
 
       const pdfBytes = await mergedPdf.save();
       downloadPDF(pdfBytes, "merged-document.pdf");
-      setResult(`Successfully merged ${order.length} PDF files!`);
+      setResult(`Successfully merged ${files.length} PDF files!`);
     } catch (error) {
       setResult(`Error merging PDFs: ${error}`);
     }
@@ -383,7 +342,8 @@ export default function PDFToolkit() {
 
       const pages = pdfDoc.getPages();
       pages.forEach((page) => {
-        page.setRotation(degrees(rotation));
+        // Add to any rotation the page already has.
+        page.setRotation(degrees((page.getRotation().angle + rotation) % 360));
       });
 
       const pdfBytes = await pdfDoc.save();
@@ -405,35 +365,25 @@ export default function PDFToolkit() {
       const pdfDoc = await PDFDocument.load(arrayBuffer);
       const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
 
+      const textSize = {
+        width: font.widthOfTextAtSize(
+          watermarkOptions.text,
+          watermarkOptions.fontSize,
+        ),
+        height: font.heightAtSize(watermarkOptions.fontSize, {
+          descender: false,
+        }),
+      };
+
       const pages = pdfDoc.getPages();
 
       pages.forEach((page) => {
-        const { width, height } = page.getSize();
-
-        let x = width / 2;
-        let y = height / 2;
-
-        switch (watermarkOptions.position) {
-          case "top-left":
-            x = 50;
-            y = height - 50;
-            break;
-          case "top-right":
-            x = width - 50;
-            y = height - 50;
-            break;
-          case "bottom-left":
-            x = 50;
-            y = 50;
-            break;
-          case "bottom-right":
-            x = width - 50;
-            y = 50;
-            break;
-          default:
-            x = width / 2;
-            y = height / 2;
-        }
+        const { x, y } = getWatermarkOrigin(
+          page.getSize(),
+          textSize,
+          watermarkOptions.rotation,
+          watermarkOptions.position,
+        );
 
         page.drawText(watermarkOptions.text, {
           x,
@@ -492,16 +442,25 @@ export default function PDFToolkit() {
     if (!file) return;
 
     setLoading(true);
+    setExtracted(null);
     try {
-      await file.file.arrayBuffer();
-
-      // Note: pdf-lib doesn't have built-in text extraction
-      // This is a placeholder - in a real implementation, you'd use pdf2pic or similar
-      setResult(
-        "Text extraction requires additional libraries. PDF loaded successfully - use a dedicated PDF text extraction tool.",
-      );
+      const pages = await extractPdfText(await file.file.arrayBuffer());
+      if (pages.every((page) => page === "")) {
+        setResult(
+          `No text found in ${file.name}. It may be a scan, where each page is a picture of text.`,
+        );
+      } else {
+        const text =
+          pages.length === 1
+            ? pages[0]
+            : pages
+                .map((page, index) => `--- Page ${index + 1} ---\n${page}`)
+                .join("\n\n");
+        setExtracted({ fileId, fileName: file.name, text });
+        setResult(null);
+      }
     } catch (error) {
-      setResult(`Error extracting text: ${error}`);
+      setResult(`Error extracting text: ${describeError(error)}`);
     }
     setLoading(false);
   };
@@ -511,56 +470,35 @@ export default function PDFToolkit() {
     if (!file) return;
 
     setLoading(true);
+    setResult(null);
     try {
-      const arrayBuffer = await file.file.arrayBuffer();
-      const pdfDoc = await PDFDocument.load(arrayBuffer);
+      const { bytes, imagesFound, imagesCompressed, imagesRemoved } =
+        await optimizePdf(await file.file.arrayBuffer(), optimizationOptions);
 
-      if (optimizationOptions.removeMetadata) {
-        pdfDoc.setTitle("");
-        pdfDoc.setAuthor("");
-        pdfDoc.setSubject("");
-        pdfDoc.setKeywords([]);
-        pdfDoc.setProducer("");
-        pdfDoc.setCreator("");
+      const { removeImages, removeMetadata, removeAnnotations } =
+        optimizationOptions;
+      const before = file.file.size;
+      const smaller = bytes.length < before;
+
+      // Without a size saving, the file is only useful if something was removed.
+      if (!smaller && !removeImages && !removeMetadata && !removeAnnotations) {
+        setResult(
+          `${file.name} is already as small as these settings can make it. Try a lower image quality or size.`,
+        );
+      } else {
+        downloadPDF(bytes, `${file.name.replace(".pdf", "")}_optimized.pdf`);
+        const change = smaller
+          ? `${(((before - bytes.length) / before) * 100).toFixed(1)}% smaller`
+          : "no size reduction";
+        const images = removeImages
+          ? `${imagesRemoved} images removed.`
+          : `${imagesCompressed} of ${imagesFound} images compressed.`;
+        setResult(
+          `${formatFileSize(before)} → ${formatFileSize(bytes.length)} (${change}). ${images}`,
+        );
       }
-
-      if (optimizationOptions.removeAnnotations) {
-        const pages = pdfDoc.getPages();
-        pages.forEach((page) => {
-          // Note: pdf-lib has limited annotation removal capabilities
-          // This is a simplified implementation
-          try {
-            const pageNode = page.node;
-            if (pageNode.has("Annots" as unknown as PDFName)) {
-              pageNode.delete("Annots" as unknown as PDFName);
-            }
-          } catch (error) {
-            console.warn("Could not remove annotations from page:", error);
-          }
-        });
-      }
-
-      // Note: Image compression and removal would require additional libraries
-      // This is a basic optimization focusing on metadata and structure
-      const pdfBytes = await pdfDoc.save({
-        useObjectStreams: optimizationOptions.quality < 90,
-        addDefaultPage: false,
-      });
-
-      downloadPDF(pdfBytes, `${file.name.replace(".pdf", "")}_optimized.pdf`);
-
-      const originalSize = file.file.size;
-      const optimizedSize = pdfBytes.length;
-      const savings = (
-        ((originalSize - optimizedSize) / originalSize) *
-        100
-      ).toFixed(1);
-
-      setResult(
-        `PDF optimized successfully! Original: ${formatFileSize(originalSize)} → Optimized: ${formatFileSize(optimizedSize)} (${savings}% reduction)`,
-      );
     } catch (error) {
-      setResult(`Error optimizing PDF: ${error}`);
+      setResult(`Error optimizing PDF: ${describeError(error)}`);
     }
     setLoading(false);
   };
@@ -620,8 +558,8 @@ export default function PDFToolkit() {
                   key={file.id}
                   className="flex items-center justify-between rounded-lg bg-muted p-3"
                 >
-                  <div className="flex-1">
-                    <div className="font-medium">{file.name}</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate font-medium">{file.name}</div>
                     <div className="text-sm text-muted-foreground">
                       {file.pages} pages • {file.size} • {file.lastModified}
                     </div>
@@ -746,7 +684,7 @@ export default function PDFToolkit() {
 
                   {splitOptions.splitType === "range" && (
                     <div className="space-y-2">
-                      <Label>Split at Pages (e.g., 3,6,9)</Label>
+                      <Label>Start a new part at pages (e.g., 3,6,9)</Label>
                       <Input
                         value={splitOptions.splitAt}
                         onChange={(e) =>
@@ -768,9 +706,11 @@ export default function PDFToolkit() {
                   {files.map((file) => (
                     <div
                       key={file.id}
-                      className="flex items-center justify-between"
+                      className="flex items-center justify-between gap-2"
                     >
-                      <span className="text-sm">{file.name}</span>
+                      <span className="min-w-0 truncate text-sm">
+                        {file.name}
+                      </span>
                       <Button
                         onClick={() => splitPDF(file.id)}
                         disabled={loading}
@@ -796,37 +736,42 @@ export default function PDFToolkit() {
               </CardHeader>
               <CardContent className="space-y-4">
                 <div className="space-y-2">
-                  <Label>Merge Order (leave empty to use upload order)</Label>
-                  {files.map((file) => (
+                  <Label>Pages to include, in merge order</Label>
+                  {files.map((file, index) => (
                     <div key={file.id} className="flex items-center gap-2">
                       <Input
-                        value={
-                          mergeOrder.find((o) => o.fileId === file.id)
-                            ?.pageRange || "all"
+                        aria-label={`Pages from ${file.name}`}
+                        value={mergeRanges[file.id] ?? "all"}
+                        onChange={(e) =>
+                          setMergeRanges((prev) => ({
+                            ...prev,
+                            [file.id]: e.target.value,
+                          }))
                         }
-                        onChange={(e) => {
-                          const newOrder = [...mergeOrder];
-                          const existingIndex = newOrder.findIndex(
-                            (o) => o.fileId === file.id,
-                          );
-                          const orderItem = {
-                            fileId: file.id,
-                            pageRange: e.target.value,
-                          };
-
-                          if (existingIndex >= 0) {
-                            newOrder[existingIndex] = orderItem;
-                          } else {
-                            newOrder.push(orderItem);
-                          }
-                          setMergeOrder(newOrder);
-                        }}
                         placeholder="all or 1-3,5"
                         className="flex-1"
                       />
-                      <span className="w-32 truncate text-sm text-muted-foreground">
+                      <span className="w-24 truncate text-sm text-muted-foreground sm:w-32">
                         {file.name}
                       </span>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Move ${file.name} up`}
+                        disabled={index === 0}
+                        onClick={() => moveFile(index, -1)}
+                      >
+                        <ArrowUp className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Move ${file.name} down`}
+                        disabled={index === files.length - 1}
+                        onClick={() => moveFile(index, 1)}
+                      >
+                        <ArrowDown className="h-4 w-4" />
+                      </Button>
                     </div>
                   ))}
                 </div>
@@ -854,9 +799,11 @@ export default function PDFToolkit() {
                 {files.map((file) => (
                   <div
                     key={file.id}
-                    className="flex items-center justify-between"
+                    className="flex flex-wrap items-center justify-between gap-2"
                   >
-                    <span className="text-sm">{file.name}</span>
+                    <span className="min-w-0 truncate text-sm">
+                      {file.name}
+                    </span>
                     <div className="flex gap-2">
                       <Button
                         onClick={() => rotatePDF(file.id, 90)}
@@ -952,7 +899,10 @@ export default function PDFToolkit() {
                       onChange={(e) =>
                         setWatermarkOptions((prev) => ({
                           ...prev,
-                          opacity: parseFloat(e.target.value) || 0.3,
+                          opacity: Math.min(
+                            1,
+                            Math.max(0, parseFloat(e.target.value) || 0),
+                          ),
                         }))
                       }
                     />
@@ -980,7 +930,7 @@ export default function PDFToolkit() {
                       onChange={(e) =>
                         setWatermarkOptions((prev) => ({
                           ...prev,
-                          rotation: parseInt(e.target.value) || 45,
+                          rotation: parseInt(e.target.value) || 0,
                         }))
                       }
                     />
@@ -994,9 +944,11 @@ export default function PDFToolkit() {
                   {files.map((file) => (
                     <div
                       key={file.id}
-                      className="flex items-center justify-between"
+                      className="flex items-center justify-between gap-2"
                     >
-                      <span className="text-sm">{file.name}</span>
+                      <span className="min-w-0 truncate text-sm">
+                        {file.name}
+                      </span>
                       <Button
                         onClick={() => addWatermark(file.id)}
                         disabled={loading}
@@ -1051,7 +1003,7 @@ export default function PDFToolkit() {
                           type="number"
                           value={insertX}
                           onChange={(e) =>
-                            setInsertX(parseInt(e.target.value) || 100)
+                            setInsertX(parseInt(e.target.value) || 0)
                           }
                         />
                       </div>
@@ -1061,7 +1013,7 @@ export default function PDFToolkit() {
                           type="number"
                           value={insertY}
                           onChange={(e) =>
-                            setInsertY(parseInt(e.target.value) || 100)
+                            setInsertY(parseInt(e.target.value) || 0)
                           }
                         />
                       </div>
@@ -1076,9 +1028,11 @@ export default function PDFToolkit() {
                   {files.map((file) => (
                     <div
                       key={file.id}
-                      className="flex items-center justify-between"
+                      className="flex items-center justify-between gap-2"
                     >
-                      <span className="text-sm">{file.name}</span>
+                      <span className="min-w-0 truncate text-sm">
+                        {file.name}
+                      </span>
                       <Button
                         onClick={() => addTextToPDF(file.id)}
                         disabled={loading}
@@ -1105,20 +1059,26 @@ export default function PDFToolkit() {
               <CardContent className="space-y-4">
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div className="space-y-2">
-                    <Label>Quality Level: {optimizationOptions.quality}%</Label>
-                    <Slider
-                      value={[optimizationOptions.quality]}
+                    <Label htmlFor="maxImageSize">Largest image size</Label>
+                    <Select
+                      value={String(optimizationOptions.maxImageSize)}
                       onValueChange={(value) =>
                         setOptimizationOptions((prev) => ({
                           ...prev,
-                          quality: value[0],
+                          maxImageSize: Number(value),
                         }))
                       }
-                      min={10}
-                      max={100}
-                      step={5}
-                      className="w-full"
-                    />
+                    >
+                      <SelectTrigger id="maxImageSize">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="0">Keep original</SelectItem>
+                        <SelectItem value="2400">2400 px (print)</SelectItem>
+                        <SelectItem value="1600">1600 px (balanced)</SelectItem>
+                        <SelectItem value="1000">1000 px (smallest)</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div className="space-y-2">
@@ -1174,7 +1134,7 @@ export default function PDFToolkit() {
                       className="h-4 w-4"
                     />
                     <Label htmlFor="removeAnnotations" className="text-sm">
-                      Remove annotations
+                      Remove annotations, links and form fields
                     </Label>
                   </div>
 
@@ -1222,9 +1182,11 @@ export default function PDFToolkit() {
                   {files.map((file) => (
                     <div
                       key={file.id}
-                      className="flex items-center justify-between"
+                      className="flex items-center justify-between gap-2"
                     >
-                      <span className="text-sm">{file.name}</span>
+                      <span className="min-w-0 truncate text-sm">
+                        {file.name}
+                      </span>
                       <Button
                         onClick={() => optimizePDF(file.id)}
                         disabled={loading}
@@ -1254,8 +1216,10 @@ export default function PDFToolkit() {
                     key={file.id}
                     className="space-y-2 rounded-lg border p-4"
                   >
-                    <div className="flex items-center justify-between">
-                      <h4 className="font-semibold">{file.name}</h4>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="min-w-0 truncate font-semibold">
+                        {file.name}
+                      </h4>
                       <div className="flex gap-2">
                         <Button
                           onClick={() => extractText(file.id)}
@@ -1301,6 +1265,56 @@ export default function PDFToolkit() {
                     </div>
                   </div>
                 ))}
+
+                {extracted && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label
+                        htmlFor="extracted-text"
+                        className="min-w-0 truncate"
+                      >
+                        Text from {extracted.fileName}
+                      </Label>
+                      <div className="flex gap-2">
+                        <Button
+                          onClick={() =>
+                            copyToClipboard(extracted.text, "extracted")
+                          }
+                          size="sm"
+                          variant="outline"
+                        >
+                          {copiedInfo === "extracted" ? (
+                            <Check className="mr-2 h-4 w-4" />
+                          ) : (
+                            <Copy className="mr-2 h-4 w-4" />
+                          )}
+                          Copy
+                        </Button>
+                        <Button
+                          onClick={() =>
+                            downloadBlob(
+                              new Blob([extracted.text], {
+                                type: "text/plain;charset=utf-8",
+                              }),
+                              `${extracted.fileName.replace(/\.pdf$/i, "")}.txt`,
+                            )
+                          }
+                          size="sm"
+                          variant="outline"
+                        >
+                          <Download className="mr-2 h-4 w-4" />
+                          Download
+                        </Button>
+                      </div>
+                    </div>
+                    <Textarea
+                      id="extracted-text"
+                      readOnly
+                      value={extracted.text}
+                      className="min-h-64 font-mono text-sm"
+                    />
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
@@ -1326,7 +1340,8 @@ export default function PDFToolkit() {
                 <li>• Split PDFs by pages, chunks, or ranges</li>
                 <li>• Merge multiple PDFs with custom order</li>
                 <li>• Rotate pages in any direction</li>
-                <li>• Optimize PDFs to reduce file size</li>
+                <li>• Compress images to reduce file size</li>
+                <li>• Extract text to copy or download</li>
                 <li>• Add text watermarks with customization</li>
                 <li>• Insert text at specific coordinates</li>
                 <li>• View detailed PDF information</li>
